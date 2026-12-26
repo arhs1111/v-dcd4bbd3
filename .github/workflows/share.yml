@@ -1,0 +1,59 @@
+name: Update video page
+run-name: Share ${{ inputs.build }}
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        required: true
+        type: string
+      release:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: video-page
+  cancel-in-progress: false
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read encrypted media from temporary draft
+        if: inputs.release != 'empty'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE" =~ ^[0-9]+$ && "$BUILD" =~ ^[a-f0-9]{24}$ ]]
+          api="repos/$GITHUB_REPOSITORY/releases/$RELEASE"
+          gh api "$api" > "$RUNNER_TEMP/manifest.json"
+          jq -e --arg tag "clip-$BUILD" '.draft == true and .tag_name == $tag' "$RUNNER_TEMP/manifest.json"
+          mkdir -p "$RUNNER_TEMP/parts"
+          cd "$RUNNER_TEMP/parts"
+          while read -r asset name; do
+            [[ "$name" =~ ^p[0-9]{3}[.]bin$ && "$asset" =~ ^[0-9]+$ ]]
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$name"
+          done < <(jq -r '.assets[]|[.id,.name]|@tsv' "$RUNNER_TEMP/manifest.json")
+          python3 "$GITHUB_WORKSPACE/assemble.py" "$BUILD"
+      - uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: web
+          retention-days: 1
+  deploy:
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5.0.1

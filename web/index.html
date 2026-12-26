@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer">
+<title>视频分享</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:white;color:#364d69;font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+main{min-height:100vh;min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px 14px 5vh}
+video{display:block;max-width:100%;width:760px;max-height:78vh;max-height:78svh;object-fit:contain;background:#060d18;border-radius:8px}
+[hidden]{display:none!important}
+p{margin:0;letter-spacing:.04em}
+button{font:inherit;cursor:pointer;color:#075eff;background:none;border:0;min-height:46px;padding:0 18px;margin-top:10px}
+button:disabled{opacity:.55}
+progress{accent-color:#075eff;max-width:65vw;width:230px;height:5px;margin-top:16px}
+</style></head>
+<body><main>
+<video controls playsinline webkit-playsinline x5-playsinline preload="metadata" aria-label="视频" hidden></video>
+<p role="status">正在加载…</p><progress hidden max="100"></progress>
+<button onclick="location.reload()" hidden>刷新</button></main>
+<script src="part.js"></script>
+<script>
+const player=document.querySelector('video'),statusEl=document.querySelector('p'),reload=document.querySelector('button'),progress=document.querySelector('progress')
+function status(text){statusEl.textContent=text;statusEl.hidden=!text;reload.hidden=false;progress.hidden=true;player.hidden=!!text}
+const delay=n=>new Promise(r=>setTimeout(r,n))
+const secret=location.hash.slice(1)
+let running=false
+async function stream(info,key){
+ await navigator.serviceWorker.register('./sw.js',{scope:'./'})
+ await navigator.serviceWorker.ready
+ for(let i=0;i<30&&!navigator.serviceWorker.controller;i++)await delay(80)
+ if(!navigator.serviceWorker.controller)throw Error()
+ const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),i=>i.toString(16)).join('')
+ const channel=new MessageChannel()
+ const ready=new Promise(resolve=>channel.port1.onmessage=resolve)
+ navigator.serviceWorker.controller.postMessage({id,info,key},[channel.port2])
+ await ready
+ if(running)return
+ running=true
+ player.onerror=()=>{player.onerror=null;buffer(info,key).catch(failed)}
+ player.src='./play/'+id+'.mp4'
+ status('')
+}
+function failed(){status('暂时无法加载，请刷新或用系统浏览器打开。')}
+async function buffer(info,key){
+ running=true
+ player.hidden=true;statusEl.hidden=false;reload.hidden=true
+ progress.hidden=false;progress.value=0
+ const parts=[],count=Math.ceil(info.size/info.chunk)
+ for(let i=0;i<count;i+=3){
+  const jobs=[]
+  for(let j=i;j<Math.min(count,i+3);j++)jobs.push(openPart(info,key,j).then(b=>new Blob([b])))
+  parts.push(...await Promise.all(jobs))
+  const n=Math.round(parts.length/count*100)
+  statusEl.textContent='正在加载 '+n+'%'
+  progress.value=n
+ }
+ player.onerror=()=>status('当前浏览器无法播放，请用系统浏览器打开。')
+ player.src=URL.createObjectURL(new Blob(parts,{type:'video/mp4'}))
+ status('')
+}
+async function load(){
+ if(!/^[a-f0-9]{64}$/.test(secret)){status('请打开完整的分享链接');return}
+ const res=await fetch('./now.json?t='+Date.now(),{cache:'no-store'})
+ if(!res.ok)throw Error()
+ const info=await res.json()
+ if(!info.size){status('暂无视频');return}
+ const key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),s=>parseInt(s,16)),'AES-GCM',false,['decrypt'])
+ if('serviceWorker' in navigator){
+  await Promise.race([stream(info,key).catch(()=>{}),delay(4500)])
+ }
+ if(!running)await buffer(info,key)
+}
+load().catch(failed)
+</script></body></html>
