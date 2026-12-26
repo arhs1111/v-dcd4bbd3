@@ -22,7 +22,24 @@ progress{accent-color:#075eff;max-width:65vw;width:230px;height:5px;margin-top:1
 const player=document.querySelector('video'),statusEl=document.querySelector('p'),reload=document.querySelector('button'),progress=document.querySelector('progress')
 function status(text){statusEl.textContent=text;statusEl.hidden=!text;reload.hidden=false;progress.hidden=true;player.hidden=!!text}
 const delay=n=>new Promise(r=>setTimeout(r,n))
-const secret=location.hash.slice(1)
+const secret=location.hash.slice(1).split(/[?&#]/)[0]
+async function videoKey(){
+ const subtle=crypto.subtle
+ if(/^[a-f0-9]{64}$/.test(secret)){
+  return subtle.importKey('raw',Uint8Array.from(secret.match(/../g),s=>parseInt(s,16)),'AES-GCM',false,['decrypt'])
+ }
+ const packet=Uint8Array.from(atob('LNQiII3rpd/8hJIIbtLD3oROIJgmQi7cVKUKw6ozd0+3ZJf2MaBCodeczVPknR1xrrSf2iN+s9RAnAz8smk4SYsX8xrS1DkCATFinw=='),c=>c.charCodeAt(0))
+ const material=await subtle.importKey('raw',new TextEncoder().encode(secret),'PBKDF2',false,['deriveKey'])
+ const wrap=await subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:packet.slice(0,16),iterations:600000},material,{name:'AES-GCM',length:256},false,['unwrapKey'])
+ return subtle.unwrapKey('raw',packet.slice(28),wrap,{name:'AES-GCM',iv:packet.slice(16,28)},'AES-GCM',false,['decrypt'])
+}
+function startPlayback(){
+ status('')
+ player.muted=true
+ const attempt=player.play()
+ if(attempt)attempt.catch(()=>{})
+}
+window.addEventListener('hashchange',()=>location.reload())
 let running=false
 async function stream(info,key){
  await navigator.serviceWorker.register('./sw.js',{scope:'./'})
@@ -38,7 +55,7 @@ async function stream(info,key){
  running=true
  player.onerror=()=>{player.onerror=null;buffer(info,key).catch(failed)}
  player.src='./play/'+id+'.mp4'
- status('')
+ startPlayback()
 }
 function failed(){status('暂时无法加载，请刷新或用系统浏览器打开。')}
 async function buffer(info,key){
@@ -56,15 +73,14 @@ async function buffer(info,key){
  }
  player.onerror=()=>status('当前浏览器无法播放，请用系统浏览器打开。')
  player.src=URL.createObjectURL(new Blob(parts,{type:'video/mp4'}))
- status('')
+ startPlayback()
 }
 async function load(){
- if(!/^[a-f0-9]{64}$/.test(secret)){status('请打开完整的分享链接');return}
- const res=await fetch('./now.json?t='+Date.now(),{cache:'no-store'})
+ if(!/^(?:[a-f0-9]{64}|[a-zA-Z0-9]{14})$/.test(secret)){status('请打开完整的分享链接');return}
+ const [res,key]=await Promise.all([fetch('./now.json?t='+Date.now(),{cache:'no-store'}),videoKey()])
  if(!res.ok)throw Error()
  const info=await res.json()
  if(!info.size){status('暂无视频');return}
- const key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),s=>parseInt(s,16)),'AES-GCM',false,['decrypt'])
  if('serviceWorker' in navigator){
   await Promise.race([stream(info,key).catch(()=>{}),delay(4500)])
  }
